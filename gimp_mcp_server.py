@@ -9,9 +9,13 @@ import logging
 import base64
 import traceback
 from pathlib import Path
+import os
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger("GimpMCPServer")
+
+# Check if running in mock mode for testing
+MOCK_MODE = os.getenv('GIMP_MCP_MOCK_MODE', 'false').lower() == 'true'
 
 class GimpConnection:
     def __init__(self, host='localhost', port=9877):
@@ -69,8 +73,83 @@ def get_gimp_connection():
         _gimp_connection.connect()
     return _gimp_connection
 
+# Mock responses for testing
+def get_mock_response(command_type, params):
+    """Return mock responses for testing without GIMP"""
+    if command_type == "get_image_bitmap":
+        # Return a simple 1x1 pixel PNG image in base64
+        # PNG header + 1x1 transparent pixel
+        import io
+        from PIL import Image as PILImage
+        img = PILImage.new('RGB', (1, 1), color='red')
+        buffered = io.BytesIO()
+        img.save(buffered, format="PNG")
+        img_str = base64.b64encode(buffered.getvalue()).decode()
+        
+        return {
+            "status": "success",
+            "results": {
+                "image_data": img_str,
+                "width": 1,
+                "height": 1,
+                "original_width": 1,
+                "original_height": 1,
+                "processing_applied": "mock mode"
+            }
+        }
+    elif command_type == "get_image_metadata":
+        return {
+            "status": "success",
+            "results": {
+                "width": 800,
+                "height": 600,
+                "color_mode": "RGB",
+                "base_type": "U8",
+                "layers_count": 1,
+                "channels_count": 3,
+                "layer_names": ["Background"],
+                "filename": "mock_image.xcf"
+            }
+        }
+    elif command_type == "get_gimp_info":
+        return {
+            "status": "success",
+            "results": {
+                "version": "3.0.0",
+                "build_info": "Mock GIMP 3.0.0",
+                "installation_path": "/mock/gimp",
+                "plugins_directory": "/mock/gimp/plugins",
+                "procedures_count": 100,
+                "features": ["Mock feature 1", "Mock feature 2"]
+            }
+        }
+    elif command_type == "get_context_state":
+        return {
+            "status": "success",
+            "results": {
+                "foreground_color": {"r": 0, "g": 0, "b": 0, "a": 255},
+                "background_color": {"r": 255, "g": 255, "b": 255, "a": 255},
+                "brush": "Gimp Brush",
+                "opacity": 100,
+                "paint_mode": "NORMAL",
+                "feather": False,
+                "feather_radius": 0,
+                "antialiasing": True
+            }
+        }
+    elif command_type == "call_api":
+        return {
+            "status": "success",
+            "results": "Mock API call executed successfully"
+        }
+    else:
+        return {
+            "status": "error",
+            "error": f"Unknown command type: {command_type}"
+        }
+
 # MCP server
-mcp = FastMCP("GimpMCP", description="GIMP integration through MCP")
+mcp = FastMCP("GimpMCP", instructions="GIMP integration through MCP")
 
 @mcp.tool()
 def get_image_bitmap(ctx: Context, max_width: int | None = None, max_height: int | None = None, region: dict | None = None) -> Image:
@@ -128,18 +207,22 @@ def get_image_bitmap(ctx: Context, max_width: int | None = None, max_height: int
 
         print("Requesting current image bitmap from GIMP...")
 
-        conn = get_gimp_connection()
-        
-        # Build parameters for the bitmap request
-        params = {}
-        if max_width is not None:
-            params["max_width"] = max_width
-        if max_height is not None:
-            params["max_height"] = max_height
-        if region is not None:
-            params["region"] = region
+        if MOCK_MODE:
+            result = get_mock_response("get_image_bitmap", {"max_width": max_width, "max_height": max_height, "region": region})
+        else:
+            conn = get_gimp_connection()
             
-        result = conn.send_command("get_image_bitmap", params)
+            # Build parameters for the bitmap request
+            params = {}
+            if max_width is not None:
+                params["max_width"] = max_width
+            if max_height is not None:
+                params["max_height"] = max_height
+            if region is not None:
+                params["region"] = region
+                
+            result = conn.send_command("get_image_bitmap", params)
+            
         if result["status"] == "success":
             # Extract the base64 image data 
             image_info = result["results"]
@@ -177,8 +260,12 @@ def get_image_metadata(ctx: Context) -> dict:
     try:
         print("Requesting current image metadata from GIMP...")
         
-        conn = get_gimp_connection()
-        result = conn.send_command("get_image_metadata")
+        if MOCK_MODE:
+            result = get_mock_response("get_image_metadata", {})
+        else:
+            conn = get_gimp_connection()
+            result = conn.send_command("get_image_metadata")
+            
         if result["status"] == "success":
             return result["results"]
         else:
@@ -210,8 +297,12 @@ def get_gimp_info(ctx: Context) -> dict:
     try:
         print("Requesting GIMP environment information...")
 
-        conn = get_gimp_connection()
-        result = conn.send_command("get_gimp_info")
+        if MOCK_MODE:
+            result = get_mock_response("get_gimp_info", {})
+        else:
+            conn = get_gimp_connection()
+            result = conn.send_command("get_gimp_info")
+            
         if result["status"] == "success":
             return result["results"]
         else:
@@ -246,8 +337,12 @@ def get_context_state(ctx: Context) -> dict:
     - Raises exception if unable to get context state
     """
     try:
-        conn = get_gimp_connection()
-        result = conn.send_command("get_context_state", params={})
+        if MOCK_MODE:
+            result = get_mock_response("get_context_state", {})
+        else:
+            conn = get_gimp_connection()
+            result = conn.send_command("get_context_state", params={})
+            
         if result["status"] == "success":
             return result["results"]
         else:
@@ -331,18 +426,21 @@ def call_api(ctx: Context, api_path: str, args: list = [], kwargs: dict = {}) ->
     - JSON string of the result or error message
     """
     try:
-        conn = get_gimp_connection()
-        result = conn.send_command("call_api", {"api_path": api_path, "args": args, "kwargs": kwargs})
+        if MOCK_MODE:
+            result = get_mock_response("call_api", {"api_path": api_path, "args": args, "kwargs": kwargs})
+        else:
+            conn = get_gimp_connection()
+            result = conn.send_command("call_api", {"api_path": api_path, "args": args, "kwargs": kwargs})
+            
         if result["status"] == "success":
             return json.dumps(result["results"])
         else:
-            return f"Error: {json.dumps(result["error"])}"
+            error_msg = result.get('error', 'Unknown error')
+            return f"Error: {json.dumps(error_msg)}"
     except Exception as e:
         return f"Error: {e}"
 
-@mcp.prompt(
-    description="GIMP MCP best practices for common operations - filling shapes, bezier paths, and variable persistence"
-)
+@mcp.prompt(description="GIMP MCP best practices for common operations - filling shapes, bezier paths, and variable persistence")
 def gimp_best_practices() -> str:
     """Returns guidance on best practices for GIMP operations via MCP.
 
@@ -350,11 +448,28 @@ def gimp_best_practices() -> str:
     and users avoid common mistakes when working with GIMP through MCP.
     """
     docs_path = Path(__file__).parent / "docs" / "best_practices.md"
+    if MOCK_MODE or not docs_path.exists():
+        return """
+# GIMP MCP Best Practices
+
+## Common Operations
+
+### Drawing Shapes
+- Always initialize image and layers before drawing
+- Use proper color specifications with Gegl.Color
+- Call Gimp.displays_flush() after drawing operations
+
+### Context Management
+- Check context state before operations
+- Reset context after complex operations
+
+### Variable Persistence
+- Variables persist between commands in the same session
+- Use descriptive variable names for clarity
+        """
     return docs_path.read_text()
 
-@mcp.prompt(
-    description="Iterative workflow guidance for building complex images with proper validation and layer management"
-)
+@mcp.prompt(description="Iterative workflow guidance for building complex images with proper validation and layer management")
 def gimp_iterative_workflow() -> str:
     """Returns comprehensive guidance on iterative workflow with GIMP MCP.
 
@@ -366,9 +481,38 @@ def gimp_iterative_workflow() -> str:
     - Leverage GIMP's professional features for clean, organized work
     """
     docs_path = Path(__file__).parent / "docs" / "iterative_workflow.md"
+    if MOCK_MODE or not docs_path.exists():
+        return """
+# GIMP MCP Iterative Workflow
+
+## Planning Phase
+1. Define image structure and layer organization
+2. Plan the drawing sequence
+3. Identify critical checkpoints
+
+## Execution Phase
+1. Create base layers
+2. Build elements incrementally
+3. Validate after each major step
+4. Use get_image_bitmap() for verification
+
+## Validation Phase
+1. Check each element for accuracy
+2. Verify layer relationships
+3. Test color and opacity settings
+4. Fix issues before proceeding
+
+## Best Practices
+- Work from background to foreground
+- Use separate layers for complex elements
+- Save intermediate versions
+- Document non-standard operations
+        """
     return docs_path.read_text()
 
 def main():
+    if MOCK_MODE:
+        logger.info("Running in MOCK MODE - no GIMP connection required")
     mcp.run()
 
 if __name__ == "__main__":
